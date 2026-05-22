@@ -138,8 +138,8 @@ def download_missing_subtitles_for_movies():
 
 
 if __name__ == "__main__":
-    download_missing_subtitles_for_movies()
+    # download_missing_subtitles_for_movies()
 
     # download for a serie:
-    for season in range(1, 20):
-        download_subtitles_for_season("how I met your mother", season=season)
+    for season in range(1, 2):
+        download_subtitles_for_season("game of thrones", season=season)
