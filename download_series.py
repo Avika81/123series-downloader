@@ -41,10 +41,6 @@ class SerieDownloader:
             )
             if subtitles_link:
                 async_download_file_from_url(subtitles_link, name)
-            else:
-                print(
-                    f"Error - subtitles was not found for - {self.serie.human_name} : {season}-{episode} :("
-                )
 
     def download_episode(self, season, episode):
         name = self.get_filename(season=season, episode=episode)
