@@ -3,7 +3,32 @@ from pathlib import Path
 import ffsubsync
 import os
 import glob
+
 from persist_cache.persist_cache import cache
+import logging
+from contextlib import contextmanager
+
+import pysubs2
+
+# MODEL = whisper.load_model("large-v3-turbo")
+
+
+logger = logging.getLogger(__name__)
+logging.basicConfig(level=logging.INFO)
+
+
+@contextmanager
+def suppress_info_logs(logger=None):
+    logger = logger or logging.getLogger()
+
+    old_level = logger.level
+    logger.setLevel(logging.WARNING)  # Ignore INFO and DEBUG
+
+    try:
+        yield
+    finally:
+        logger.setLevel(old_level)
+
 
 SYNC_EXECUTOR = ThreadPoolExecutor(max_workers=16)
 
@@ -65,11 +90,18 @@ def _sync_subtitles(subtitles_path, video_path):
             ".ffsubsync",
         ]
     )
-    ffsubsync.ffsubsync.run(
-        args,
-    )
+    with suppress_info_logs():
+        resp = ffsubsync.ffsubsync.run(
+            args,
+        )
+    if not resp["sync_was_successful"]:
+        raise RuntimeError()
+    # if abs(resp["offset_seconds"]) > 1:
+    #     print(f"Rerunning, previous resp: {resp}")
+    #     return _sync_subtitles(subtitles_path, video_path)
 
-    return subtitles_path
+    print(resp)
+    return resp
 
 
 if __name__ == "__main__":
