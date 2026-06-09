@@ -83,7 +83,25 @@ class SerieDownloader:
         self.dvs.wait_for_downloads()
 
 
+INCOMPLETE_SUFFIXES = {".part", ".ytdl", ".frag", ".temp", ".tmp"}
+
+
+def cleanup_incomplete_downloads():
+    series_root = Path(__file__).parent / "series"
+    removed = 0
+    for path in series_root.rglob("*"):
+        if not path.is_file():
+            continue
+        suffixes = path.suffixes  # e.g. ['.mp4', '.part'] or ['.part', '-Frag1', '.part']
+        if any(s in INCOMPLETE_SUFFIXES for s in suffixes):
+            print(f"Removing incomplete: {path}")
+            path.unlink()
+            removed += 1
+    print(f"Cleaned up {removed} incomplete download file(s).")
+
+
 def main():
+    cleanup_incomplete_downloads()
     for serie in SERIES:
         SerieDownloader(serie).download_all()
     sync_all_series()
