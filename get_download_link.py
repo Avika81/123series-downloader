@@ -1,16 +1,16 @@
 import logging
+import re
 import subprocess
 import sys
 import time
-import selenium
 import seleniumwire.request
+import undetected_chromedriver
 import seleniumwire.undetected_chromedriver as webdriver
 
 # replace with above if undetected is not your thing
 # from seleniumwire import webdriver
 from seleniumwire.inspect import TimeoutException
-from selenium.webdriver.chrome.service import Service
-from webdriver_manager.chrome import ChromeDriverManager
+from selenium.common.exceptions import ElementClickInterceptedException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.chrome.options import Options
 from typing import Optional
@@ -35,11 +35,37 @@ class WebDriver(webdriver.Chrome):
         options.add_argument("--ignore-certificate-errors")
 
         super(WebDriver, self).__init__(
-            version_main=147,
+            version_main=self._installed_chrome_version(),
             options=options,
-            service=Service(ChromeDriverManager().install()),
         )
         print("Started webdriver.")
+
+    @staticmethod
+    def _installed_chrome_version() -> Optional[int]:
+        """Major version of the locally installed Chrome, so undetected_chromedriver
+        downloads a matching driver. None = let it fall back to the latest stable."""
+        chrome = undetected_chromedriver.find_chrome_executable()
+        if not chrome:
+            return None
+
+        if sys.platform.startswith("win"):
+            # chrome.exe --version prints nothing on Windows, read the file version instead.
+            command = (
+                "powershell -NoProfile -Command "
+                f"\"(Get-Item '{chrome}').VersionInfo.ProductVersion\""
+            )
+        else:
+            command = f'"{chrome}" --version'
+
+        try:
+            version = subprocess.check_output(
+                command, shell=True, stderr=subprocess.DEVNULL, text=True
+            )
+        except (subprocess.SubprocessError, OSError):
+            return None
+
+        match = re.search(r"(\d+)\.\d+\.\d+", version)
+        return int(match.group(1)) if match else None
 
     def _kill_old_webdrivers(self) -> None:
         if sys.platform.startswith("win"):
@@ -157,7 +183,7 @@ class GetDownloadLink:
                 )
                 try:
                     nav.click()
-                except selenium.common.exceptions.Ele + mentClickInterceptedException:  # type: ignore
+                except ElementClickInterceptedException:
                     print(f"Got an extremely annoying add, reloading the page")
                     self.driver.get(url)
                     break
