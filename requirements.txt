@@ -5,5 +5,21 @@ webdriver_manager
 yt-dlp
 pycryptodomex
 undetected_chromedriver
-ffsubsync
 persist_cache
+pysubs2
+requests
+setuptools<82  # selenium-wire needs pkg_resources, removed in 82
+pyOpenSSL<26.2  # selenium-wire needs X509.get_extension, removed in 26.2
+
+# ffsubsync is installed separately (see README.md): it requires faust-cchardet
+# and webrtcvad-wheels, which have no Python 3.15 wheels on Windows.
+# These are the rest of its dependencies.
+auditok==0.1.5
+chardet
+charset_normalizer
+ffmpeg-python
+numpy
+rich
+srt
+tqdm
+typing_extensions

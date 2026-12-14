@@ -15,4 +15,5 @@
 ## requirements:
 
 - `pip install -r requirements.txt`
+- `pip install --no-deps ffsubsync` (separate, because some of its dependencies do not install on Python 3.15)
 - `Install ffmpeg` 

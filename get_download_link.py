@@ -1,8 +1,10 @@
+import html
 import logging
 import re
 import subprocess
 import sys
 import time
+import requests
 import seleniumwire.request
 import undetected_chromedriver
 import seleniumwire.undetected_chromedriver as webdriver
@@ -10,9 +12,9 @@ import seleniumwire.undetected_chromedriver as webdriver
 # replace with above if undetected is not your thing
 # from seleniumwire import webdriver
 from seleniumwire.inspect import TimeoutException
-from selenium.common.exceptions import ElementClickInterceptedException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.support.ui import WebDriverWait
 from typing import Optional
 
 from my_series import *
@@ -28,7 +30,7 @@ class DidNotFindDownloadLink(Exception):
 
 class WebDriver(webdriver.Chrome):
     def __init__(self) -> None:
-        self._kill_old_webdrivers()
+        self._closed = False
         options = Options()
         options.add_argument("--headless=new")
         logging.getLogger("seleniumwire").setLevel(logging.WARNING)
@@ -38,7 +40,25 @@ class WebDriver(webdriver.Chrome):
             version_main=self._installed_chrome_version(),
             options=options,
         )
+        # Ad providers occasionally never finish loading. Do not let one of them
+        # block the whole series indefinitely.
+        self.set_page_load_timeout(45)
         print("Started webdriver.")
+
+    def quit(self) -> None:
+        """Close Selenium Wire only once.
+
+        undetected-chromedriver calls quit again from __del__. Selenium Wire's
+        proxy is not safe to shut down twice on Windows and otherwise emits a
+        noisy "handle is invalid" traceback.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            super().quit()
+        except OSError:
+            pass
 
     @staticmethod
     def _installed_chrome_version() -> Optional[int]:
@@ -67,21 +87,6 @@ class WebDriver(webdriver.Chrome):
         match = re.search(r"(\d+)\.\d+\.\d+", version)
         return int(match.group(1)) if match else None
 
-    def _kill_old_webdrivers(self) -> None:
-        if sys.platform.startswith("win"):
-            subprocess.call(
-                "taskkill /F /IM chromedriver.exe /T",
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                shell=True,
-            )
-            subprocess.call(
-                "taskkill /F /IM chrome.exe /T",
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                shell=True,
-            )
-
 
 class GetDownloadLink:
     def __init__(self):
@@ -89,9 +94,12 @@ class GetDownloadLink:
 
     def _wait_for_download_url(self) -> seleniumwire.request.Request:
         return self.driver.wait_for_request(
-            ".m3u8|index-v1.m3u8|index-v1-a1.m3u8|(?=.*lightningbolts)(?=.*m3u8)",
+            r"\.m3u8(?:\?|$)|(?=.*lightningbolts)(?=.*m3u8)",
             timeout=15,
         )
+
+    def close(self) -> None:
+        self.driver.quit()
 
     @staticmethod
     def _site_name(url):
@@ -154,9 +162,93 @@ class GetDownloadLink:
         return self._wait_for_download_url()
 
     def __get_url_123series(self, url) -> None:
-        self.driver.get(url)
-        if not self.driver.find_elements(By.ID, "main-wrapper"):
-            raise DownloadLinkDoesNotExist(f"{url} has no presentation of video :/")
+        try:
+            self.driver.get(url)
+        except TimeoutException:
+            # The useful page and player normally exist by this point; stop the
+            # ad/analytics requests that kept the load event open.
+            try:
+                self.driver.execute_script("window.stop();")
+            except Exception:
+                pass
+
+        try:
+            WebDriverWait(self.driver, 15).until(
+                lambda driver: driver.find_elements(By.ID, "main-wrapper")
+            )
+        except TimeoutException as exc:
+            raise DownloadLinkDoesNotExist(
+                f"{url} has no presentation of video :/"
+            ) from exc
+
+    def __get_embedded_stream_123series(
+        self, player_url: Optional[str] = None, timeout: int = 30
+    ) -> seleniumwire.request.Request:
+        """Resolve the stream URL prepared by the site's embedded player.
+
+        The player no longer requests its HLS playlist until the user presses
+        play, so waiting for browser traffic alone always times out in headless
+        Chrome. The playlist is still present in the player HTML.
+        """
+
+        def iframe_url(driver):
+            frames = driver.find_elements(By.ID, "iframe-player")
+            return frames[0].get_attribute("src") if frames else False
+
+        if player_url is None:
+            player_url = WebDriverWait(self.driver, timeout).until(iframe_url)
+        user_agent = self.driver.execute_script("return navigator.userAgent")
+        page_url = self.driver.current_url
+        browser_cookies = "; ".join(
+            f"{cookie['name']}={cookie['value']}"
+            for cookie in self.driver.get_cookies()
+        )
+        page_headers = {"Referer": page_url, "User-Agent": user_agent}
+        if browser_cookies:
+            page_headers["Cookie"] = browser_cookies
+
+        last_error = None
+        for attempt in range(3):
+            try:
+                response = requests.get(
+                    player_url,
+                    headers=page_headers,
+                    timeout=(10, 30),
+                )
+                response.raise_for_status()
+                break
+            except requests.RequestException as exc:
+                last_error = exc
+                if attempt < 2:
+                    time.sleep(1)
+        else:
+            assert last_error is not None
+            raise last_error
+
+        match = re.search(
+            r"https?://[^\"'\\\s<>]+?\.m3u8[^\"'\\\s<>]*",
+            response.text,
+        )
+        if not match:
+            raise DidNotFindDownloadLink(
+                f"Did not find a playlist in embedded player {response.url}"
+            )
+
+        stream_headers = [
+            ("User-Agent", user_agent),
+            ("Referer", response.url),
+        ]
+        player_cookies = "; ".join(
+            f"{name}={value}" for name, value in response.cookies.items()
+        )
+        if player_cookies:
+            stream_headers.append(("Cookie", player_cookies))
+
+        return seleniumwire.request.Request(
+            method="GET",
+            url=html.unescape(match.group(0)),
+            headers=stream_headers,
+        )
 
     def _get_subtitles_123series(self, url) -> Optional[str]:
         return
@@ -170,36 +262,43 @@ class GetDownloadLink:
                 return subtitles.get_property("value")
 
     def __try_all_servers_123series(self, url) -> seleniumwire.request.Request:
-        window_handle = self.driver.window_handles[0]
-        for _ in range(3):
-            for nav in self.driver.find_element(By.ID, "list_of").find_elements(
-                By.CLASS_NAME, "nav-item"
-            ):
-                self.driver.switch_to.window(window_handle)
-                self.driver.execute_script("arguments[0].click();", nav)
-                self.driver.execute_script(
-                    "arguments[0].click();",
-                    nav.find_element(By.XPATH, "//a[@href='javascript:;']"),
+        try:
+            servers = WebDriverWait(self.driver, 20).until(
+                lambda driver: driver.find_elements(By.CSS_SELECTOR, "#list_of .sv-item")
+                or False
+            )
+        except TimeoutException as exc:
+            raise DidNotFindDownloadLink(f"No servers were listed for {url}") from exc
+
+        errors = []
+        for server in servers:
+            player_url = server.get_attribute("data-id")
+            if not player_url:
+                continue
+            try:
+                return self.__get_embedded_stream_123series(
+                    player_url=player_url,
+                    timeout=10,
                 )
-                try:
-                    nav.click()
-                except ElementClickInterceptedException:
-                    print(f"Got an extremely annoying add, reloading the page")
-                    self.driver.get(url)
-                    break
-                try:
-                    return self._wait_for_download_url()
-                except TimeoutException:
-                    continue
-        # It does not exist on all the servers
-        raise DidNotFindDownloadLink(f"all the servers for {url} does not work :/")
+            except (DidNotFindDownloadLink, requests.RequestException) as exc:
+                errors.append(str(exc))
+
+        details = f" Last error: {errors[-1]}" if errors else ""
+        raise DidNotFindDownloadLink(
+            f"All listed servers for {url} failed.{details}"
+        )
 
     def _get_download_link_123series(self, url) -> seleniumwire.request.Request:
         self.__get_url_123series(url)
         try:
-            return self._wait_for_download_url()
-        except TimeoutException:
+            return self.__get_embedded_stream_123series()
+        except (
+            DidNotFindDownloadLink,
+            requests.RequestException,
+            TimeoutException,
+        ) as exc:
             print(
-                f"Error downloading from default: {url}, Checking if other server works :/"
+                f"Error resolving the default player for {url}: {exc}. "
+                "Checking other servers."
             )
-            return self.__try_all_servers_123series(url)
+        return self.__try_all_servers_123series(url)

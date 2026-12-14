@@ -1,4 +1,3 @@
-from concurrent.futures import ThreadPoolExecutor
 import threading
 import time
 import requests
@@ -55,6 +54,7 @@ class DownloadVideos:
         self.to_download = to_download
         self.input_queue = queue.Queue()
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
+        self.futures = []
         self._queue_worker_thread = None
         self._start_queue_worker()
 
@@ -71,10 +71,15 @@ class DownloadVideos:
             args = self.input_queue.get()
             if args is None:  # Poison pill to shut down
                 break
-            self.executor.submit(lambda: download(*args))
+            # Pass the arguments to submit directly. A lambda here captured the
+            # loop variable and could make several workers download the same
+            # (last dequeued) episode.
+            self.futures.append(self.executor.submit(download, *args))
 
     def wait_for_downloads(self):
         self.input_queue.put(None)
         self._queue_worker_thread.join()  # type: ignore
         self.executor.shutdown(wait=True)
+        for future in self.futures:
+            future.result()
         time.sleep(5)

@@ -10,6 +10,9 @@ URL_TEMPLATE = "https://123series.art/series/{name}/{season}-{episode}/"
 # more than this and you should not watch this serie
 MAX_EPISODE = 400
 MAX_SEASON = 30
+MAX_CONSECUTIVE_ERRORS = 3
+# if True, sync all the subtitles once the downloads are done
+SYNC_SUBTITLES_AT_END = False
 
 
 class SerieDownloader:
@@ -56,27 +59,39 @@ class SerieDownloader:
         print(f"Added: {self.serie.human_name} - {season}:{episode}")
 
     def download_all(self):
+        consecutive_errors = 0
         for season in range(1, MAX_SEASON):
             for episode in range(1, MAX_EPISODE):
                 try:
                     self.download_subtitles(episode=episode, season=season)
                     self.download_episode(episode=episode, season=season)
+                    consecutive_errors = 0
                 except DownloadLinkDoesNotExist:
                     if episode == 1:
                         return self.exit()
                     break
                 except NoSuchWindowException:
-                    print("An error accured")
+                    print("The browser window closed unexpectedly.")
                     return self.exit()
                 except Exception as e:
+                    consecutive_errors += 1
                     print(
-                        f"AAAAAAAAAAAAAAAAA: did not found a link for {self.serie.human_name} - {season}:{episode}, exception: {str(e)}"
+                        f"Could not resolve {self.serie.human_name} - "
+                        f"{season}:{episode}: {e}"
                     )
-                    continue
+                    if consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+                        print(
+                            f"Stopping {self.serie.human_name} after "
+                            f"{consecutive_errors} consecutive errors."
+                        )
+                        return self.exit()
         return self.exit()
 
     def exit(self):
-        self.dvs.wait_for_downloads()
+        try:
+            self.dvs.wait_for_downloads()
+        finally:
+            self.gvl.close()
 
 
 INCOMPLETE_SUFFIXES = {".part", ".ytdl", ".frag", ".temp", ".tmp"}
@@ -88,7 +103,9 @@ def cleanup_incomplete_downloads():
     for path in series_root.rglob("*"):
         if not path.is_file():
             continue
-        suffixes = path.suffixes  # e.g. ['.mp4', '.part'] or ['.part', '-Frag1', '.part']
+        suffixes = (
+            path.suffixes
+        )  # e.g. ['.mp4', '.part'] or ['.part', '-Frag1', '.part']
         if any(s in INCOMPLETE_SUFFIXES for s in suffixes):
             print(f"Removing incomplete: {path}")
             path.unlink()
@@ -100,7 +117,8 @@ def main():
     cleanup_incomplete_downloads()
     for serie in SERIES:
         SerieDownloader(serie).download_all()
-    sync_all_series()
+    if SYNC_SUBTITLES_AT_END:
+        sync_all_series()
 
 
 if __name__ == "__main__":

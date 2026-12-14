@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import ffsubsync
+import importlib.util
 import os
 import glob
 
@@ -12,6 +13,14 @@ import pysubs2
 
 # MODEL = whisper.load_model("large-v3-turbo")
 
+
+# webrtcvad is ffsubsync's default speech detector, but it has no wheels for
+# Python 3.15 on Windows. Fall back to auditok, which is pure Python.
+VAD = (
+    "subs_then_webrtc"
+    if importlib.util.find_spec("webrtcvad")
+    else "subs_then_auditok"
+)
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)
@@ -88,6 +97,8 @@ def _sync_subtitles(subtitles_path, video_path):
             video_path,
             "--log-dir-path",
             ".ffsubsync",
+            "--vad",
+            VAD,
         ]
     )
     with suppress_info_logs():

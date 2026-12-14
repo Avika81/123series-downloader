@@ -6,6 +6,8 @@ from my_series import MOVIES
 from sync_subtitles import sync_all_movies
 
 MOVIES_PATH = Path(__file__).parent / "movies"
+# if True, sync all the subtitles once the downloads are done
+SYNC_SUBTITLES_AT_END = False
 
 
 def main():
@@ -41,7 +43,8 @@ def main():
     import download_subtitles_subsource
 
     download_subtitles_subsource.download_missing_subtitles_for_movies()
-    sync_all_movies(shutdown_executor=True)
+    if SYNC_SUBTITLES_AT_END:
+        sync_all_movies(shutdown_executor=True)
 
 
 if __name__ == "__main__":
